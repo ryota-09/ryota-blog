@@ -66,6 +66,31 @@ test.describe('もしもウィジェットの遅延初期化(ExecutableScript la
     await expect(page.locator('.easyLink-box')).toHaveCount(9, { timeout: 15000 });
   });
 
+  test('MOSHIMO-05: bundle.jsのロードが遅くても先頭ウィジェットが描画される', async ({ page }) => {
+    // 初回訪問(bundle.js未キャッシュ)を再現するため、bundle.jsの応答を遅らせる。
+    // ロード完了前に2個目以降が発火すると、以前はキューの全件破棄で先頭のエントリが消え、
+    // 先頭ウィジェットだけ未描画のまま残っていた(2026-11-29 本番で発生)
+    await page.route(/msmstatic\.com\/site\/cardlink\/bundle\.js/, async (route) => {
+      const response = await route.fetch();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await route.fulfill({ response });
+    });
+
+    await page.goto(MOSHIMO_ARTICLE_PATH);
+    await page.waitForLoadState('networkidle');
+
+    // bundle.jsのロード待ちの間に複数のウィジェットが発火するよう、短い間隔で段階的にスクロールする
+    const totalHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+    for (let y = 0; y < totalHeight; y += 300) {
+      await page.evaluate((top) => window.scrollTo(0, top), y);
+      await page.waitForTimeout(100);
+    }
+
+    await expect(page.locator('.easyLink-box')).toHaveCount(9, { timeout: 15000 });
+    // 描画されたウィジェットはidに-1が付く。リネームされていないプレースホルダーが残っていないこと
+    await expect(page.locator('[id^="msmaflink-"]:not([id$="-1"])')).toHaveCount(0);
+  });
+
   test('MOSHIMO-04: ソフトナビゲーションで遷移してもウィジェットが描画される', async ({ page }) => {
     // 一覧ページからLinkクリックでSPA遷移する(f0b1eb5の合成loadディスパッチのリグレッション防止)
     await page.goto('/ja/blogs');

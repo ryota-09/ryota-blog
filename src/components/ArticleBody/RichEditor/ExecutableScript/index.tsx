@@ -22,6 +22,31 @@ let moshimoBatchStarted = false;
 let moshimoTriggerScheduled = false;
 let bundleExistedBeforeBatch = false;
 
+// キューの各エントリはmsmaflink()呼び出し時のargumentsオブジェクトで、ローダーが
+// 呼び出し元のscript要素をcurrentScriptとして付与している
+const isMoshimoEntryLive = (entry: unknown) => {
+  const currentScript = (entry as { currentScript?: { isConnected?: unknown } | null } | null)
+    ?.currentScript;
+  return currentScript?.isConnected === true;
+};
+
+// bundle.jsはload/DOMContentLoadedのたびにwindow.msmaflink.qを先頭から全件処理し、
+// 処理済みのエントリも取り除かない。前のページ(ソフトナビゲーション前)のエントリが残っていると、
+// 描画位置の基準になるscript要素が既にDOMから外れているため例外を起こすので、それだけを取り除く。
+// 現在のページのエントリは処理済みでも残す: eid付きなら描画先divが「-1」付きにリネーム済みで
+// 再処理しても何も起きず、未処理なら(bundle.jsのロード完了待ちで)まだ描画されていないため、
+// 消すとそのウィジェットは永久に描画されない。
+// 以前はキューを全件破棄していたため、遅延初期化で2個目のウィジェットがbundle.jsのロード完了前に
+// 発火すると、処理前だった1個目のエントリが消えて先頭ウィジェットだけ描画されなかった
+// (2026-11-29 本番 amazon-black-friday-2026 / best-buy-2026。E2E: moshimo-lazy.spec.ts MOSHIMO-05)
+const pruneStaleMoshimoQueue = () => {
+  const queue = window.msmaflink?.q;
+  if (!Array.isArray(queue)) return;
+  const live = queue.filter(isMoshimoEntryLive);
+  queue.length = 0;
+  queue.push(...live);
+};
+
 const prepareMoshimoBatch = () => {
   if (moshimoBatchStarted) return;
   moshimoBatchStarted = true;
@@ -31,16 +56,7 @@ const prepareMoshimoBatch = () => {
     moshimoBatchStarted = false;
   });
   bundleExistedBeforeBatch = !!document.getElementById(MOSHIMO_LOADER_ID);
-  // 前のページで積まれた処理済み・未処理のキューが残っていると、bundle.jsが古いエントリを
-  // 再処理して重複描画や例外を起こすため、このページ分を積む前に破棄する。
-  // ただしトリガー待ち(スケジュール済み)のキューは、遅延初期化で直前に発火した
-  // 別ウィジェットの処理前エントリなので破棄してはいけない(破棄するとそのウィジェットが
-  // 永久に描画されない。E2E: moshimo-lazy.spec.ts MOSHIMO-03で回帰検知)
-  if (moshimoTriggerScheduled) return;
-  const loader = window.msmaflink;
-  if (loader && Array.isArray(loader.q)) {
-    loader.q.length = 0;
-  }
+  pruneStaleMoshimoQueue();
 };
 
 const scheduleMoshimoTrigger = () => {
